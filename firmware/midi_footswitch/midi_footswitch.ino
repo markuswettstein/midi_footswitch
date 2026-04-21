@@ -89,9 +89,14 @@ void setup() {
   MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);             // sync to preset 0
 
   // Enable 2-second watchdog after all init is done.
-  // ATmega4809 WDT requires a protected write; _PROTECTED_WRITE handles CCP.
-  // If the loop ever stalls the MCU auto-resets, no power cycle needed.
-  _PROTECTED_WRITE(WDT.CTRLA, WDT_PERIOD_2KCLK_gc);
+  // arduino:megaavr doesn't expose _PROTECTED_WRITE or WDT_PERIOD_* constants,
+  // so write directly: unlock CCP (0xD8 → CPU.CCP at I/O 0x34), then set
+  // WDT.CTRLA (mem 0x100) to 0x09 (~2s). Must complete within 4 cycles.
+  __asm__ __volatile__(
+    "out 0x34, %0" "\n\t"
+    "sts 0x100, %1"
+    :: "r"((uint8_t)0xD8), "r"((uint8_t)0x09) : "memory"
+  );
 }
 
 
