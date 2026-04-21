@@ -88,21 +88,10 @@ void setup() {
   MIDI.sendControlChange(TUNER_CC, TUNER_OFF_VAL, MIDI_CHANNEL);  // tuner off
   MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);             // sync to preset 0
 
-  // Enable 2-second watchdog after all init is done.
-  // arduino:megaavr doesn't expose _PROTECTED_WRITE or WDT_PERIOD_* constants,
-  // so write directly: unlock CCP (0xD8 → CPU.CCP at I/O 0x34), then set
-  // WDT.CTRLA (mem 0x100) to 0x09 (~2s). Must complete within 4 cycles.
-  __asm__ __volatile__(
-    "out 0x34, %0" "\n\t"
-    "sts 0x100, %1"
-    :: "r"((uint8_t)0xD8), "r"((uint8_t)0x09) : "memory"
-  );
 }
 
 
 void loop() {
-  __asm__ __volatile__("wdr");
-
   // RX is unconnected; read() discards any noise on the floating pin.
   MIDI.read();
 
