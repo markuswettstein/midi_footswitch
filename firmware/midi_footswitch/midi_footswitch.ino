@@ -88,10 +88,23 @@ void setup() {
   MIDI.sendControlChange(TUNER_CC, TUNER_OFF_VAL, MIDI_CHANNEL);  // tuner off
   MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);             // sync to preset 0
 
+  // Enable 2-second watchdog after all init is done.
+  // arduino:megaavr doesn't expose _PROTECTED_WRITE or WDT_PERIOD_* so use
+  // raw addresses from the ATmega4809 datasheet.  The two instructions must
+  // complete within 4 cycles; inline asm guarantees they are adjacent.
+  //   CPU.CCP   = 0x0034 (I/O 0x34), CCP_IOREG_gc     = 0xD8
+  //   WDT.CTRLA = 0x0100,            WDT_PERIOD_2KCLK (~2 s) = 0x09
+  __asm__ __volatile__(
+    "out 0x34, %0" "\n\t"
+    "sts 0x100, %1"
+    :: "r"((uint8_t)0xD8), "r"((uint8_t)0x09) : "memory"
+  );
 }
 
 
 void loop() {
+  __asm__ __volatile__("wdr");  // pet the watchdog
+
   // RX is unconnected; read() discards any noise on the floating pin.
   MIDI.read();
 
