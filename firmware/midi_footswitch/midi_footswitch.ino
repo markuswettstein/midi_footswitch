@@ -1,5 +1,4 @@
 #include <MIDI.h>
-#include <avr/wdt.h>
 
 // ------------ PIN CONFIG ------------
 const int SW1_PIN = 2;  // FS1
@@ -97,7 +96,7 @@ void setup() {
 
 
 void loop() {
-  wdt_reset();
+  __asm__ __volatile__("wdr");
 
   // RX is unconnected; read() discards any noise on the floating pin.
   MIDI.read();
