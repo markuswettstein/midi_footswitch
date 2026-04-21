@@ -76,18 +76,22 @@ void setup() {
   setIdleLEDState();
   lastEventTime = millis();
 
-  // Guard with if(Serial): on USB-CDC boards (Pro Micro/Leonardo) Serial.print()
-  // blocks indefinitely when no USB host is connected or after host disconnect.
   Serial.begin(115200);
   if (Serial) Serial.println("midi_footswitch ready");
 
-  MIDI.begin(MIDI_CHANNEL_OMNI);  // sending only; omni is fine
+  MIDI.begin(MIDI_CHANNEL_OMNI);
+
+  // Send init sequence so the HX Stomp's MIDI parser starts in a known state.
+  // If the Arduino reset mid-message (e.g. power glitch), the HX Stomp is left
+  // waiting for the trailing bytes of a partial message and will ignore everything
+  // until it sees a new status byte.  These two complete messages reset that state.
+  MIDI.sendControlChange(TUNER_CC, TUNER_OFF_VAL, MIDI_CHANNEL);  // tuner off
+  MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);             // sync to preset 0
 }
 
 
 void loop() {
-  // Drain incoming MIDI (HX Stomp sends active sensing etc.) to prevent
-  // the 64-byte hardware RX buffer from overflowing.
+  // RX is unconnected; read() discards any noise on the floating pin.
   MIDI.read();
 
   unsigned long now = millis();

@@ -1,7 +1,4 @@
-# Set FQBN to match your board:
-#   arduino:avr:leonardo         Arduino Leonardo (default)
-#   sparkfun:avr:promicro        SparkFun Pro Micro
-FQBN=arduino:avr:leonardo
+FQBN=arduino:megaavr:nona4809
 PORT?=/dev/cu.usbmodem1101
 SKETCH=firmware/midi_footswitch
 
