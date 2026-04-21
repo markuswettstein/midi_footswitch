@@ -1,4 +1,5 @@
 #include <MIDI.h>
+#include <avr/wdt.h>
 
 // ------------ PIN CONFIG ------------
 const int SW1_PIN = 2;  // FS1
@@ -87,10 +88,17 @@ void setup() {
   // until it sees a new status byte.  These two complete messages reset that state.
   MIDI.sendControlChange(TUNER_CC, TUNER_OFF_VAL, MIDI_CHANNEL);  // tuner off
   MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);             // sync to preset 0
+
+  // Enable 2-second watchdog after all init is done.
+  // ATmega4809 WDT requires a protected write; _PROTECTED_WRITE handles CCP.
+  // If the loop ever stalls the MCU auto-resets, no power cycle needed.
+  _PROTECTED_WRITE(WDT.CTRLA, WDT_PERIOD_2KCLK_gc);
 }
 
 
 void loop() {
+  wdt_reset();
+
   // RX is unconnected; read() discards any noise on the floating pin.
   MIDI.read();
 
