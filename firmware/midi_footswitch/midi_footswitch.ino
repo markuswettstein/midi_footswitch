@@ -130,6 +130,7 @@ void loop() {
             if (Serial) Serial.println("FS1 press -> SPECIAL_CC 127");
             digitalWrite(LED_A_PIN, HIGH);
             digitalWrite(LED_B_PIN, HIGH);
+            lastEventTime = now;  // prevent idle-reset from clobbering orange this same pass
           } else {
             MIDI.sendControlChange(SPECIAL_CC, 0, MIDI_CHANNEL);
             if (Serial) Serial.println("FS1 release -> SPECIAL_CC 0");
