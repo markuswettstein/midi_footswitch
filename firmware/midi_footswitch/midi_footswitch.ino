@@ -1,4 +1,5 @@
 #include <MIDI.h>
+#include <EEPROM.h>
 
 // ------------ PIN CONFIG ------------
 const int SW1_PIN = 2;  // FS1
@@ -47,6 +48,15 @@ const byte SPECIAL_CC = 20;
 // Track current preset number (PC)
 byte currentProgram = 0;  // 0–127
 
+// Preset is saved to EEPROM so a reset doesn't lose track of it
+const int  EE_MAGIC_ADDR = 0;
+const int  EE_PROG_ADDR  = 1;
+const byte EE_MAGIC      = 0xA5;
+const int  EE_PWRCNT_ADDR  = 2;   // power-on boots (rig switched on, or power dropout)
+const int  EE_RSTCNT_ADDR  = 3;   // all other resets (brown-out, watchdog, ...)
+const int  EE_RSTLAST_ADDR = 4;   // RSTFR flags of the last "other" reset
+const int  EE_PROGINV_ADDR = 5;   // ~program, detects a corrupted preset byte
+
 // Use Serial1 for DIN MIDI
 MIDI_CREATE_INSTANCE(HardwareSerial, Serial1, MIDI);
 
@@ -58,9 +68,30 @@ void presetDown();
 void jumpToPreset(byte p);
 void toggleTuner();
 void setIdleLEDState();
+void saveProgram();
+byte readAndClearResetCause();
+void enableWatchdog();
 
 
 void setup() {
+  // Boot must stay fast: no delays anywhere in setup().
+  byte resetCause = readAndClearResetCause();
+  enableWatchdog();  // first, so even a hang during setup recovers
+
+  byte prog    = EEPROM.read(EE_PROG_ADDR);
+  byte progInv = EEPROM.read(EE_PROGINV_ADDR);
+  if (EEPROM.read(EE_MAGIC_ADDR) == EE_MAGIC) {
+    // Use the saved preset only if both copies agree (not torn by a power loss
+    // mid-write); otherwise fall back to 0.  Nothing is sent either way.
+    if (prog <= 127 && progInv == (byte)~prog) currentProgram = prog;
+  } else {
+    // Fresh EEPROM: start counters at 0
+    EEPROM.update(EE_PWRCNT_ADDR, 0);
+    EEPROM.update(EE_RSTCNT_ADDR, 0);
+    EEPROM.update(EE_RSTLAST_ADDR, 0);
+    saveProgram();
+  }
+
   for (int i = 0; i < NUM_SW; i++) {
     pinMode(swPins[i], INPUT_PULLUP);
     bool raw          = (digitalRead(swPins[i]) == LOW);
@@ -68,7 +99,9 @@ void setup() {
     lastStableState[i] = raw;
     lastDebounceTime[i] = millis();
     pressStartTime[i]  = 0;
-    longPressFired[i]  = false;
+    // A switch already held at boot (foot still on it through a reset) must not
+    // count as a new press: mark it consumed so neither short nor long fires.
+    longPressFired[i]  = raw;
   }
 
   pinMode(LED_A_PIN, OUTPUT);
@@ -76,37 +109,45 @@ void setup() {
   setIdleLEDState();
   lastEventTime = millis();
 
-  Serial.begin(115200);
-  if (Serial) Serial.println("midi_footswitch ready");
-
   MIDI.begin(MIDI_CHANNEL_OMNI);
+  // The library echoes everything received on RX to TX by default ("thru").
+  // RX is not connected, so noise on it could become random MIDI messages.
+  MIDI.turnThruOff();
 
-  // Send init sequence so the HX Stomp's MIDI parser starts in a known state.
-  // If the Arduino reset mid-message (e.g. power glitch), the HX Stomp is left
-  // waiting for the trailing bytes of a partial message and will ignore everything
-  // until it sees a new status byte.  These two complete messages reset that state.
-  MIDI.sendControlChange(TUNER_CC, TUNER_OFF_VAL, MIDI_CHANNEL);  // tuner off
-  MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);             // sync to preset 0
+  // Resync the HX Stomp's MIDI parser: if we reset mid-message it waits for the
+  // missing bytes; a complete new message clears that.  The message must not
+  // change anything, so send FS1's CC with FS1's real state.  This is the value
+  // the Stomp should already have, and it also releases the effect if FS1 was
+  // let go while the board was down.
+  MIDI.sendControlChange(SPECIAL_CC, lastStableState[0] ? 127 : 0, MIDI_CHANNEL);
 
-  // Enable 2-second watchdog after all init is done.
-  // arduino:megaavr doesn't expose _PROTECTED_WRITE or WDT_PERIOD_* so use
-  // raw addresses from the ATmega4809 datasheet.  The two instructions must
-  // complete within 4 cycles; inline asm guarantees they are adjacent.
-  //   CPU.CCP   = 0x0034 (I/O 0x34), CCP_IOREG_gc     = 0xD8
-  //   WDT.CTRLA = 0x0100,            WDT_PERIOD_2KCLK (~2 s) = 0x09
-  __asm__ __volatile__(
-    "out 0x34, %0" "\n\t"
-    "sts 0x100, %1"
-    :: "r"((uint8_t)0xD8), "r"((uint8_t)0x09) : "memory"
-  );
+  // Log the reset for later inspection over USB (no effect on playing).
+  byte cntAddr = (resetCause & 0x01) ? EE_PWRCNT_ADDR : EE_RSTCNT_ADDR;
+  byte cnt = EEPROM.read(cntAddr);
+  if (cnt < 255) EEPROM.update(cntAddr, cnt + 1);
+  if (!(resetCause & 0x01)) EEPROM.update(EE_RSTLAST_ADDR, resetCause);
+
+  Serial.begin(115200);
+  if (Serial) {
+    Serial.print("midi_footswitch ready, reset cause flags 0x");
+    Serial.print(resetCause, HEX);
+    Serial.print(", preset ");
+    Serial.print(currentProgram);
+    Serial.print(", power-ons ");
+    Serial.print(EEPROM.read(EE_PWRCNT_ADDR));
+    Serial.print(", other resets ");
+    Serial.print(EEPROM.read(EE_RSTCNT_ADDR));
+    Serial.print(" (last flags 0x");
+    Serial.print(EEPROM.read(EE_RSTLAST_ADDR), HEX);
+    Serial.println(")");
+  }
 }
 
 
 void loop() {
   __asm__ __volatile__("wdr");  // pet the watchdog
 
-  // RX is unconnected; read() discards any noise on the floating pin.
-  MIDI.read();
+  // No MIDI.read(): RX is unconnected and nothing is received.
 
   unsigned long now = millis();
   anyPressed = false;
@@ -214,12 +255,14 @@ void presetUp() {
   if (currentProgram < 127) currentProgram++;
   if (Serial) { Serial.print("Preset UP -> "); Serial.println(currentProgram); }
   MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);
+  saveProgram();
 }
 
 void presetDown() {
   if (currentProgram > 0) currentProgram--;
   if (Serial) { Serial.print("Preset DOWN -> "); Serial.println(currentProgram); }
   MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);
+  saveProgram();
 }
 
 void jumpToPreset(byte p) {
@@ -227,6 +270,7 @@ void jumpToPreset(byte p) {
   currentProgram = p;
   if (Serial) { Serial.print("Jump to preset -> "); Serial.println(currentProgram); }
   MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);
+  saveProgram();
 }
 
 void toggleTuner() {
@@ -234,6 +278,39 @@ void toggleTuner() {
   byte val   = tunerOn ? TUNER_ON_VAL : TUNER_OFF_VAL;
   if (Serial) { Serial.print("Tuner "); Serial.println(tunerOn ? "ON" : "OFF"); }
   MIDI.sendControlChange(TUNER_CC, val, MIDI_CHANNEL);
+}
+
+void saveProgram() {
+  EEPROM.update(EE_PROG_ADDR, currentProgram);   // only writes if changed
+  EEPROM.update(EE_PROGINV_ADDR, (byte)~currentProgram);
+  EEPROM.update(EE_MAGIC_ADDR, EE_MAGIC);
+}
+
+// ~250 ms watchdog: a hang costs a quarter second, not two.  loop() runs every
+// ~3 ms and its slowest path (EEPROM writes) takes ~10 ms, so the margin is large.
+// arduino:megaavr doesn't expose _PROTECTED_WRITE or WDT_PERIOD_* so use raw
+// addresses from the ATmega4809 datasheet.  The two instructions must complete
+// within 4 cycles; inline asm guarantees they are adjacent.
+//   CPU.CCP   = 0x0034 (I/O 0x34), CCP_IOREG_gc            = 0xD8
+//   WDT.CTRLA = 0x0100,            WDT_PERIOD_256CLK (~0.25 s) = 0x06
+void enableWatchdog() {
+  __asm__ __volatile__(
+    "wdr"          "\n\t"
+    "out 0x34, %0" "\n\t"
+    "sts 0x100, %1"
+    :: "r"((uint8_t)0xD8), "r"((uint8_t)0x06) : "memory"
+  );
+}
+
+// ------------ RESET DIAGNOSTICS ------------
+
+// RSTCTRL.RSTFR (0x0040) on the ATmega4809. Bits: 0 power-on, 1 brown-out,
+// 2 reset pin, 3 watchdog, 4 software, 5 UPDI. Write 1s to clear.
+byte readAndClearResetCause() {
+  volatile uint8_t *rstfr = (volatile uint8_t *)0x0040;
+  byte flags = *rstfr;
+  *rstfr = flags;
+  return flags;
 }
 
 // ------------ LED HELPER ------------
