@@ -20,6 +20,10 @@ upload:
 	arduino-cli upload -p $(PORT) --fqbn $(FQBN) $(SKETCH)
 	$(MAKE) fuses PORT=$(PORT)
 
+# Print the diagnostic log (does not reset the board).
+log:
+	python3 tools/readlog.py $(PORT)
+
 # 1200 baud touch switches the Nano Every's USB bridge into UPDI mode.
 fuses:
 	stty -f $(PORT) 1200

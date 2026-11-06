@@ -4,8 +4,8 @@
 // ------------ PIN CONFIG ------------
 const int SW1_PIN = 2;  // FS1
 const int SW2_PIN = 3;  // FS2 (long: tuner toggle, short: tap tempo)
-const int SW3_PIN = 4;  // FS3 (short: preset down, long: preset 1)
-const int SW4_PIN = 5;  // FS4 (short: preset up,   long: preset 6)
+const int SW3_PIN = 4;  // FS3 (short: preset down, long: PC 1, see FS3_LONG_PRESET)
+const int SW4_PIN = 5;  // FS4 (short: preset up,   long: PC 5)
 
 const int LED_A_PIN = 6;  // LED 1
 const int LED_B_PIN = 7;  // LED 2
@@ -26,6 +26,14 @@ unsigned long pressStartTime[NUM_SW];    // time when press began
 bool          longPressFired[NUM_SW];    // long press already fired?
 
 bool anyPressed = false;  // at least one switch currently held
+
+// Diagnostics
+bool          pendingLow[NUM_SW];         // raw went LOW while released, not yet a press
+byte          glitchCount[NUM_SW];        // RAM copy, flushed to EEPROM at most once a minute
+bool          glitchDirty = false;
+unsigned long lastGlitchFlush = 0;
+unsigned long lastSwitchActivity = 0;     // last accepted press/release on any switch
+unsigned long fs3IdleBefore = 0;          // idle time before the current FS3 press
 
 // ------------ LED STATE ------------
 unsigned long lastEventTime = 0;  // last short/long event
@@ -48,14 +56,32 @@ const byte SPECIAL_CC = 20;
 // Track current preset number (PC)
 byte currentProgram = 0;  // 0–127
 
-// Preset is saved to EEPROM so a reset doesn't lose track of it
-const int  EE_MAGIC_ADDR = 0;
-const int  EE_PROG_ADDR  = 1;
-const byte EE_MAGIC      = 0xA5;
+// FS3 long press target.  Was PC 0; moved to PC 1 while hunting spurious
+// jumps, so a Stomp found on PC 1 means "FS3 long fired", PC 0 means "not us".
+const byte FS3_LONG_PRESET = 1;
+const byte FS4_LONG_PRESET = 5;
+
+// ------------ EEPROM LAYOUT ------------
+// Preset is saved so a reset doesn't lose track of it; the rest is a diagnostic
+// log, dumped over USB serial at boot or when any character is sent.
+const byte EE_MAGIC        = 0xA6;  // bump when the layout changes
+const int  EE_MAGIC_ADDR   = 0;
+const int  EE_PROG_ADDR    = 1;
 const int  EE_PWRCNT_ADDR  = 2;   // power-on boots (rig switched on, or power dropout)
 const int  EE_RSTCNT_ADDR  = 3;   // all other resets (brown-out, watchdog, ...)
 const int  EE_RSTLAST_ADDR = 4;   // RSTFR flags of the last "other" reset
 const int  EE_PROGINV_ADDR = 5;   // ~program, detects a corrupted preset byte
+const int  EE_FS3L_CNT     = 6;   // FS3 long presses fired
+const int  EE_FS3L_UPMIN   = 7;   // 2 bytes: uptime (min) at the last FS3 long
+const int  EE_FS3L_IDLEMIN = 9;   // 2 bytes: minutes with no switch activity before it
+const int  EE_GLITCH_BASE  = 11;  // 4 bytes: rejected short LOW pulses per switch
+const int  EE_RING_IDX     = 15;  // next ring slot
+const int  EE_RING_BASE    = 16;  // 8 x {source, program}: last PCs sent
+const int  RING_LEN        = 8;
+const int  EE_LOG_END      = EE_RING_BASE + 2 * RING_LEN;
+
+// Ring source codes
+const byte SRC_FS3_SHORT = 1, SRC_FS4_SHORT = 2, SRC_FS3_LONG = 3, SRC_FS4_LONG = 4;
 
 // Use Serial1 for DIN MIDI
 MIDI_CREATE_INSTANCE(HardwareSerial, Serial1, MIDI);
@@ -66,6 +92,9 @@ void onLongPress(int i);
 void presetUp();
 void presetDown();
 void jumpToPreset(byte p);
+void logProgramChange(byte src);
+void incCounter(int addr);
+void dumpLog();
 void toggleTuner();
 void setIdleLEDState();
 void saveProgram();
@@ -85,12 +114,13 @@ void setup() {
     // mid-write); otherwise fall back to 0.  Nothing is sent either way.
     if (prog <= 127 && progInv == (byte)~prog) currentProgram = prog;
   } else {
-    // Fresh EEPROM: start counters at 0
-    EEPROM.update(EE_PWRCNT_ADDR, 0);
-    EEPROM.update(EE_RSTCNT_ADDR, 0);
-    EEPROM.update(EE_RSTLAST_ADDR, 0);
+    // Fresh EEPROM or old layout: clear the log area
+    for (int a = EE_PWRCNT_ADDR; a < EE_LOG_END; a++) {
+      if (a != EE_PROGINV_ADDR) EEPROM.update(a, 0);
+    }
     saveProgram();
   }
+  for (int i = 0; i < NUM_SW; i++) glitchCount[i] = EEPROM.read(EE_GLITCH_BASE + i);
 
   for (int i = 0; i < NUM_SW; i++) {
     pinMode(swPins[i], INPUT_PULLUP);
@@ -102,6 +132,7 @@ void setup() {
     // A switch already held at boot (foot still on it through a reset) must not
     // count as a new press: mark it consumed so neither short nor long fires.
     longPressFired[i]  = raw;
+    pendingLow[i]      = false;
   }
 
   pinMode(LED_A_PIN, OUTPUT);
@@ -122,24 +153,13 @@ void setup() {
   MIDI.sendControlChange(SPECIAL_CC, lastStableState[0] ? 127 : 0, MIDI_CHANNEL);
 
   // Log the reset for later inspection over USB (no effect on playing).
-  byte cntAddr = (resetCause & 0x01) ? EE_PWRCNT_ADDR : EE_RSTCNT_ADDR;
-  byte cnt = EEPROM.read(cntAddr);
-  if (cnt < 255) EEPROM.update(cntAddr, cnt + 1);
+  incCounter((resetCause & 0x01) ? EE_PWRCNT_ADDR : EE_RSTCNT_ADDR);
   if (!(resetCause & 0x01)) EEPROM.update(EE_RSTLAST_ADDR, resetCause);
 
   Serial.begin(115200);
   if (Serial) {
     Serial.print("midi_footswitch ready, reset cause flags 0x");
-    Serial.print(resetCause, HEX);
-    Serial.print(", preset ");
-    Serial.print(currentProgram);
-    Serial.print(", power-ons ");
-    Serial.print(EEPROM.read(EE_PWRCNT_ADDR));
-    Serial.print(", other resets ");
-    Serial.print(EEPROM.read(EE_RSTCNT_ADDR));
-    Serial.print(" (last flags 0x");
-    Serial.print(EEPROM.read(EE_RSTLAST_ADDR), HEX);
-    Serial.println(")");
+    Serial.println(resetCause, HEX);   // send any character for the full log
   }
 }
 
@@ -148,6 +168,12 @@ void loop() {
   __asm__ __volatile__("wdr");  // pet the watchdog
 
   // No MIDI.read(): RX is unconnected and nothing is received.
+
+  // Any character on USB serial prints the log without resetting the board.
+  if (Serial.available()) {
+    while (Serial.available()) Serial.read();
+    dumpLog();
+  }
 
   unsigned long now = millis();
   anyPressed = false;
@@ -158,11 +184,22 @@ void loop() {
     if (rawPressed != lastRawState[i]) {
       lastDebounceTime[i] = now;
       lastRawState[i]     = rawPressed;
+      if (rawPressed && !lastStableState[i]) pendingLow[i] = true;
+    }
+
+    // A LOW pulse that never became a press: count it as a glitch.
+    if (pendingLow[i] && !rawPressed && !lastStableState[i] &&
+        (now - lastDebounceTime[i]) > DEBOUNCE_MS) {
+      pendingLow[i] = false;
+      if (glitchCount[i] < 254) { glitchCount[i]++; glitchDirty = true; }
     }
 
     if ((now - lastDebounceTime[i]) > DEBOUNCE_MS) {
       if (rawPressed != lastStableState[i]) {
         lastStableState[i] = rawPressed;
+        pendingLow[i] = false;
+        if (i == 2 && rawPressed) fs3IdleBefore = now - lastSwitchActivity;
+        lastSwitchActivity = now;
 
         // -------- FS1: MOMENTARY CC + LED BEHAVIOUR --------
         if (i == 0) {
@@ -210,6 +247,13 @@ void loop() {
     setIdleLEDState();
   }
 
+  // Flush glitch counters at most once a minute (EEPROM wear).
+  if (glitchDirty && (now - lastGlitchFlush >= 60000UL)) {
+    for (int k = 0; k < NUM_SW; k++) EEPROM.update(EE_GLITCH_BASE + k, glitchCount[k]);
+    glitchDirty = false;
+    lastGlitchFlush = now;
+  }
+
   delay(2);
 }
 
@@ -227,8 +271,10 @@ void onShortPress(int i) {
     MIDI.sendControlChange(TAP_TEMPO_CC, 127, MIDI_CHANNEL);
   } else if (i == 2) {
     presetDown();
+    logProgramChange(SRC_FS3_SHORT);
   } else if (i == 3) {
     presetUp();
+    logProgramChange(SRC_FS4_SHORT);
   }
 }
 
@@ -243,9 +289,15 @@ void onLongPress(int i) {
   if (i == 1) {
     toggleTuner();
   } else if (i == 2) {
-    jumpToPreset(0);
+    jumpToPreset(FS3_LONG_PRESET);
+    logProgramChange(SRC_FS3_LONG);
+    unsigned long t = millis();
+    incCounter(EE_FS3L_CNT);
+    EEPROM.put(EE_FS3L_UPMIN,   (uint16_t)min(t / 60000UL, 65535UL));
+    EEPROM.put(EE_FS3L_IDLEMIN, (uint16_t)min(fs3IdleBefore / 60000UL, 65535UL));
   } else if (i == 3) {
-    jumpToPreset(5);
+    jumpToPreset(FS4_LONG_PRESET);
+    logProgramChange(SRC_FS4_LONG);
   }
 }
 
@@ -300,6 +352,51 @@ void enableWatchdog() {
     "sts 0x100, %1"
     :: "r"((uint8_t)0xD8), "r"((uint8_t)0x06) : "memory"
   );
+}
+
+// ------------ DIAGNOSTIC LOG ------------
+
+// Saturating byte counter.  0xFF reads as 0: that's an erased or torn byte.
+void incCounter(int addr) {
+  byte v = EEPROM.read(addr);
+  if (v == 0xFF) v = 0;
+  if (v < 254) v++;
+  EEPROM.update(addr, v);
+}
+
+void logProgramChange(byte src) {
+  byte idx = EEPROM.read(EE_RING_IDX) % RING_LEN;
+  EEPROM.update(EE_RING_BASE + 2 * idx,     src);
+  EEPROM.update(EE_RING_BASE + 2 * idx + 1, currentProgram);
+  EEPROM.update(EE_RING_IDX, (idx + 1) % RING_LEN);
+}
+
+void dumpLog() {
+  static const char *const srcName[] = { "-", "FS3 short", "FS4 short", "FS3 long", "FS4 long" };
+  uint16_t upMin, idleMin;
+  EEPROM.get(EE_FS3L_UPMIN, upMin);
+  EEPROM.get(EE_FS3L_IDLEMIN, idleMin);
+  Serial.println("--- log ---");
+  Serial.print("preset now        "); Serial.println(currentProgram);
+  Serial.print("uptime min        "); Serial.println(millis() / 60000UL);
+  Serial.print("power-ons         "); Serial.println(EEPROM.read(EE_PWRCNT_ADDR));
+  Serial.print("other resets      "); Serial.print(EEPROM.read(EE_RSTCNT_ADDR));
+  Serial.print(" (last flags 0x");    Serial.print(EEPROM.read(EE_RSTLAST_ADDR), HEX); Serial.println(")");
+  Serial.print("FS3 long fired    "); Serial.print(EEPROM.read(EE_FS3L_CNT));
+  Serial.print(" (last at uptime "); Serial.print(upMin);
+  Serial.print(" min, after ");      Serial.print(idleMin); Serial.println(" min idle)");
+  Serial.print("glitches FS1-4    ");
+  for (int k = 0; k < NUM_SW; k++) { Serial.print(glitchCount[k]); Serial.print(k < NUM_SW - 1 ? " " : "\n"); }
+  Serial.println("last PCs sent (oldest first):");
+  byte idx = EEPROM.read(EE_RING_IDX) % RING_LEN;
+  for (int k = 0; k < RING_LEN; k++) {
+    int slot = (idx + k) % RING_LEN;
+    byte src = EEPROM.read(EE_RING_BASE + 2 * slot);
+    if (src == 0 || src > 4) continue;
+    Serial.print("  PC "); Serial.print(EEPROM.read(EE_RING_BASE + 2 * slot + 1));
+    Serial.print("  <- "); Serial.println(srcName[src]);
+  }
+  Serial.println("-----------");
 }
 
 // ------------ RESET DIAGNOSTICS ------------
