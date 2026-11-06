@@ -83,6 +83,12 @@ const int  EE_LOG_END      = EE_RING_BASE + 2 * RING_LEN;
 // Ring source codes
 const byte SRC_FS3_SHORT = 1, SRC_FS4_SHORT = 2, SRC_FS3_LONG = 3, SRC_FS4_LONG = 4;
 
+// Filler CC sent after every Program Change (see sendPC).  Undefined in the
+// MIDI spec and not in the HX fixed CC map: must stay unassigned on the Stomp.
+const byte ANCHOR_CC = 102;
+
+const int MIDI_TX_PIN = 1;  // Serial1 TX on the Nano Every
+
 // Use Serial1 for DIN MIDI
 MIDI_CREATE_INSTANCE(HardwareSerial, Serial1, MIDI);
 
@@ -93,6 +99,9 @@ void presetUp();
 void presetDown();
 void jumpToPreset(byte p);
 void logProgramChange(byte src);
+void sendPC(byte p);
+void sendCC(byte cc, byte val);
+void clearRunningStatus();
 void incCounter(int addr);
 void dumpLog();
 void toggleTuner();
@@ -103,6 +112,11 @@ void enableWatchdog();
 
 
 void setup() {
+  // Drive MIDI TX to idle (HIGH = no current in the loop) right away, so the
+  // line is defined before Serial1 takes the pin over.
+  digitalWrite(MIDI_TX_PIN, HIGH);
+  pinMode(MIDI_TX_PIN, OUTPUT);
+
   // Boot must stay fast: no delays anywhere in setup().
   byte resetCause = readAndClearResetCause();
   enableWatchdog();  // first, so even a hang during setup recovers
@@ -146,11 +160,10 @@ void setup() {
   MIDI.turnThruOff();
 
   // Resync the HX Stomp's MIDI parser: if we reset mid-message it waits for the
-  // missing bytes; a complete new message clears that.  The message must not
-  // change anything, so send FS1's CC with FS1's real state.  This is the value
-  // the Stomp should already have, and it also releases the effect if FS1 was
-  // let go while the board was down.
-  MIDI.sendControlChange(SPECIAL_CC, lastStableState[0] ? 127 : 0, MIDI_CHANNEL);
+  // missing bytes, and it may still be in Program Change running status from
+  // before.  A complete filler CC plus a running-status clear fixes both and
+  // changes nothing on the Stomp.
+  sendCC(ANCHOR_CC, 0);
 
   // Log the reset for later inspection over USB (no effect on playing).
   incCounter((resetCause & 0x01) ? EE_PWRCNT_ADDR : EE_RSTCNT_ADDR);
@@ -204,13 +217,13 @@ void loop() {
         // -------- FS1: MOMENTARY CC + LED BEHAVIOUR --------
         if (i == 0) {
           if (rawPressed) {
-            MIDI.sendControlChange(SPECIAL_CC, 127, MIDI_CHANNEL);
+            sendCC(SPECIAL_CC, 127);
             if (Serial) Serial.println("FS1 press -> SPECIAL_CC 127");
             digitalWrite(LED_A_PIN, HIGH);
             digitalWrite(LED_B_PIN, HIGH);
             lastEventTime = now;  // prevent idle-reset from clobbering orange this same pass
           } else {
-            MIDI.sendControlChange(SPECIAL_CC, 0, MIDI_CHANNEL);
+            sendCC(SPECIAL_CC, 0);
             if (Serial) Serial.println("FS1 release -> SPECIAL_CC 0");
             setIdleLEDState();
           }
@@ -268,7 +281,7 @@ void onShortPress(int i) {
   lastEventTime = millis();
 
   if (i == 1) {
-    MIDI.sendControlChange(TAP_TEMPO_CC, 127, MIDI_CHANNEL);
+    sendCC(TAP_TEMPO_CC, 127);
   } else if (i == 2) {
     presetDown();
     logProgramChange(SRC_FS3_SHORT);
@@ -306,14 +319,14 @@ void onLongPress(int i) {
 void presetUp() {
   if (currentProgram < 127) currentProgram++;
   if (Serial) { Serial.print("Preset UP -> "); Serial.println(currentProgram); }
-  MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);
+  sendPC(currentProgram);
   saveProgram();
 }
 
 void presetDown() {
   if (currentProgram > 0) currentProgram--;
   if (Serial) { Serial.print("Preset DOWN -> "); Serial.println(currentProgram); }
-  MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);
+  sendPC(currentProgram);
   saveProgram();
 }
 
@@ -321,7 +334,7 @@ void jumpToPreset(byte p) {
   if (p > 127) p = 127;
   currentProgram = p;
   if (Serial) { Serial.print("Jump to preset -> "); Serial.println(currentProgram); }
-  MIDI.sendProgramChange(currentProgram, MIDI_CHANNEL);
+  sendPC(currentProgram);
   saveProgram();
 }
 
@@ -329,7 +342,35 @@ void toggleTuner() {
   tunerOn    = !tunerOn;
   byte val   = tunerOn ? TUNER_ON_VAL : TUNER_OFF_VAL;
   if (Serial) { Serial.print("Tuner "); Serial.println(tunerOn ? "ON" : "OFF"); }
-  MIDI.sendControlChange(TUNER_CC, val, MIDI_CHANNEL);
+  sendCC(TUNER_CC, val);
+}
+
+// ------------ SAFE MIDI SENDING ------------
+// MIDI "running status": after a message, a receiver applies the last status
+// byte to any further data bytes.  After a Program Change, one stray byte on
+// the line (a glitch decoding as 0x00 is the most likely) would read as
+// "PC 0".  So every message is followed by bytes that leave the Stomp in a
+// state where stray data bytes mean nothing.
+
+// PC, then a filler CC (running status becomes CC: a lone stray byte is an
+// incomplete CC and is dropped), then a running-status clear.
+void sendPC(byte p) {
+  MIDI.sendProgramChange(p, MIDI_CHANNEL);
+  MIDI.sendControlChange(ANCHOR_CC, 0, MIDI_CHANNEL);
+  clearRunningStatus();
+}
+
+void sendCC(byte cc, byte val) {
+  MIDI.sendControlChange(cc, val, MIDI_CHANNEL);
+  clearRunningStatus();
+}
+
+// Empty SysEx with the non-commercial ID: F0 7D F7.  Any receiver ignores it,
+// and per the MIDI spec SysEx cancels running status, so stray data bytes
+// afterwards are discarded.
+void clearRunningStatus() {
+  static const byte id[] = { 0x7D };
+  MIDI.sendSysEx(sizeof(id), id, false);
 }
 
 void saveProgram() {
