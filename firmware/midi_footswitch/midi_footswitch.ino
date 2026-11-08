@@ -13,6 +13,7 @@ const int LED_B_PIN = 7;  // LED 2
 // ------------ TIMING CONFIG ------------
 const unsigned long DEBOUNCE_MS    = 20;   // debounce
 const unsigned long LONG_PRESS_MS  = 800;  // long-press threshold
+const unsigned long RESTART_HOLD_MS = 2000; // FS3+FS4 held this long -> restart
 const unsigned long LED_IDLE_DELAY = 500;  // ms until LEDs return to idle
 
 // ------------ SWITCH STATE ------------
@@ -108,6 +109,7 @@ void setIdleLEDState();
 void saveProgram();
 byte readAndClearResetCause();
 void enableWatchdog();
+void softwareReset();
 
 
 void setup() {
@@ -252,6 +254,21 @@ void loop() {
         }
       }
     }
+  }
+
+  // -------- FS3 + FS4 TOGETHER: RESTART THE FOOTSWITCH --------
+  // Both held: neither counts as a short or long press.  Press them together:
+  // a switch held alone for 800 ms first still fires its long press.
+  static unsigned long comboStart = 0;
+  if (lastStableState[2] && lastStableState[3]) {
+    longPressFired[2] = longPressFired[3] = true;
+    if (comboStart == 0) comboStart = now ? now : 1;
+    if (now - comboStart >= RESTART_HOLD_MS) {
+      if (Serial) Serial.println("FS3+FS4 -> restart");
+      softwareReset();
+    }
+  } else {
+    comboStart = 0;
   }
 
   if (!anyPressed && (now - lastEventTime >= LED_IDLE_DELAY)) {
@@ -431,6 +448,19 @@ void dumpLog() {
 
 // RSTCTRL.RSTFR (0x0040) on the ATmega4809. Bits: 0 power-on, 1 brown-out,
 // 2 reset pin, 3 watchdog, 4 software, 5 UPDI. Write 1s to clear.
+// Software reset: RSTCTRL.SWRR (0x0041) = 1, CCP-protected like the watchdog.
+// Logged at next boot as an "other" reset with flags 0x10.  Both switches are
+// still held then, so the boot code ignores them until released.
+void softwareReset() {
+  if (Serial) Serial.flush();
+  __asm__ __volatile__(
+    "out 0x34, %0" "\n\t"
+    "sts 0x41, %1"
+    :: "r"((uint8_t)0xD8), "r"((uint8_t)0x01) : "memory"
+  );
+  while (1) {}
+}
+
 byte readAndClearResetCause() {
   volatile uint8_t *rstfr = (volatile uint8_t *)0x0040;
   byte flags = *rstfr;
