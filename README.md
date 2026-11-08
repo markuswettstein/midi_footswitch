@@ -1,14 +1,34 @@
 # midi_footswitch
 
-Firmware for a 4-switch MIDI footswitch controller (ATmega32U4) targeting the HX Stomp.
+Firmware for a 4-switch DIN-MIDI footswitch for the Line 6 HX Stomp, on an Arduino Nano Every (ATmega4809).
+
+## Switches
+
+| Switch | Short press | Long press (800 ms) |
+|---|---|---|
+| FS1 | CC 20 momentary (127 on press, 0 on release) | — |
+| FS2 | Tap tempo (CC 64) | Tuner toggle (CC 68) |
+| FS3 | Preset down | PC 1 (temporary, normally PC 0; see LOG.md) |
+| FS4 | Preset up | PC 5 |
+| FS3 + FS4, 2 s | Restart the footswitch | |
+
+Every program change is followed by a dummy CC 102, so CC 102 must stay unassigned on the Stomp.
+
+## Power
+
+The board's USB port takes 5 V only. **Supply above about 6 V must go to VIN (7–21 V).** Feeding 9 V into the USB port put about 8 V on the chip; see LOG.md.
 
 ## Build / Upload
+
 - `make build`
-- `make upload PORT=/dev/cu.usbmodemXXXX`
+- `make upload PORT=/dev/cu.usbmodemXXXX`: flashes the firmware, then sets the brown-out fuse
+- `make fuses PORT=...`: brown-out fuse only
+- `make log PORT=...`: prints the diagnostic log without resetting the board
 
 ## Notes
-- MCU: ATmega4809 (Arduino Nano Every)
-- MIDI OUT: DIN on Serial1 (31250 baud)
-- Debug: USB Serial (115200 baud) — only active when USB host is connected
+
+- MIDI OUT: DIN on Serial1 (31250 baud), TX = D1
+- Debug: USB Serial (115200 baud)
 - Switches: active-low with internal pull-ups, pins 2–5
 - LEDs: pins 6–7
+- Troubleshooting history and diagnostics: LOG.md
