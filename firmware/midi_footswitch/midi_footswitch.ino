@@ -259,9 +259,14 @@ void loop() {
   // -------- FS3 + FS4 TOGETHER: RESTART THE FOOTSWITCH --------
   // Both held: neither counts as a short or long press.  Press them together:
   // a switch held alone for 800 ms first still fires its long press.
+  // Armed only once both have been released since boot, so holding them
+  // through the restart can't trigger another one (it used to loop).
+  static bool          comboArmed = false;
   static unsigned long comboStart = 0;
-  if (lastStableState[2] && lastStableState[3]) {
-    longPressFired[2] = longPressFired[3] = true;
+  bool bothHeld = lastStableState[2] && lastStableState[3];
+  if (!lastStableState[2] && !lastStableState[3]) comboArmed = true;
+  if (bothHeld) longPressFired[2] = longPressFired[3] = true;
+  if (bothHeld && comboArmed) {
     if (comboStart == 0) comboStart = now ? now : 1;
     if (now - comboStart >= RESTART_HOLD_MS) {
       if (Serial) Serial.println("FS3+FS4 -> restart");
