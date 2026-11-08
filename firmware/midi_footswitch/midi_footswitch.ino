@@ -35,6 +35,8 @@ bool          glitchDirty = false;
 unsigned long lastGlitchFlush = 0;
 unsigned long lastSwitchActivity = 0;     // last accepted press/release on any switch
 unsigned long fs3IdleBefore = 0;          // idle time before the current FS3 press
+uint16_t      vddNow = 0, vddMin = 0xFFFF, vddMax = 0;  // supply voltage since boot (mV)
+unsigned long lastVddCheck = 0;
 
 // ------------ LED STATE ------------
 unsigned long lastEventTime = 0;  // last short/long event
@@ -79,7 +81,9 @@ const int  EE_GLITCH_BASE  = 11;  // 4 bytes: rejected short LOW pulses per swit
 const int  EE_RING_IDX     = 15;  // next ring slot
 const int  EE_RING_BASE    = 16;  // 8 x {source, program}: last PCs sent
 const int  RING_LEN        = 8;
-const int  EE_LOG_END      = EE_RING_BASE + 2 * RING_LEN;
+const int  EE_VDDMAX_ADDR  = EE_RING_BASE + 2 * RING_LEN;  // 2 bytes: highest VDD ever (mV)
+const int  EE_VDDBOOT_ADDR = EE_VDDMAX_ADDR + 2;          // 2 bytes: VDD at last boot (mV)
+const int  EE_LOG_END      = EE_VDDBOOT_ADDR + 2;
 
 // Ring source codes
 const byte SRC_FS3_SHORT = 1, SRC_FS4_SHORT = 2, SRC_FS3_LONG = 3, SRC_FS4_LONG = 4;
@@ -104,6 +108,8 @@ void sendPC(byte p);
 void sendCC(byte cc, byte val);
 void incCounter(int addr);
 void dumpLog();
+uint16_t measureVddMv();
+void checkVdd();
 void toggleTuner();
 void setIdleLEDState();
 void saveProgram();
@@ -168,6 +174,9 @@ void setup() {
   // Log the reset for later inspection over USB (no effect on playing).
   incCounter((resetCause & 0x01) ? EE_PWRCNT_ADDR : EE_RSTCNT_ADDR);
   if (!(resetCause & 0x01)) EEPROM.update(EE_RSTLAST_ADDR, resetCause);
+
+  checkVdd();
+  EEPROM.put(EE_VDDBOOT_ADDR, vddNow);
 
   Serial.begin(115200);
   if (Serial) {
@@ -279,6 +288,8 @@ void loop() {
   if (!anyPressed && (now - lastEventTime >= LED_IDLE_DELAY)) {
     setIdleLEDState();
   }
+
+  if (now - lastVddCheck >= 5000UL) checkVdd();
 
   // Flush glitch counters at most once a minute (EEPROM wear).
   if (glitchDirty && (now - lastGlitchFlush >= 60000UL)) {
@@ -435,6 +446,14 @@ void dumpLog() {
   Serial.print("FS3 long fired    "); Serial.print(EEPROM.read(EE_FS3L_CNT));
   Serial.print(" (last at uptime "); Serial.print(upMin);
   Serial.print(" min, after ");      Serial.print(idleMin); Serial.println(" min idle)");
+  uint16_t vMaxEver, vBoot;
+  EEPROM.get(EE_VDDMAX_ADDR, vMaxEver);
+  EEPROM.get(EE_VDDBOOT_ADDR, vBoot);
+  Serial.print("VDD mV now        "); Serial.print(vddNow);
+  Serial.print(" (since boot min "); Serial.print(vddMin);
+  Serial.print(" max "); Serial.print(vddMax); Serial.println(")");
+  Serial.print("VDD mV max ever   "); Serial.print(vMaxEver == 0xFFFF ? 0 : vMaxEver);
+  Serial.print(" (at last boot "); Serial.print(vBoot == 0xFFFF ? 0 : vBoot); Serial.println(")");
   Serial.print("glitches FS1-4    ");
   for (int k = 0; k < NUM_SW; k++) { Serial.print(glitchCount[k]); Serial.print(k < NUM_SW - 1 ? " " : "\n"); }
   Serial.println("last PCs sent (oldest first):");
@@ -447,6 +466,53 @@ void dumpLog() {
     Serial.print("  <- "); Serial.println(srcName[src]);
   }
   Serial.println("-----------");
+}
+
+// ------------ SUPPLY VOLTAGE ------------
+
+// Measure VDD: ADC full scale = VDD, input = AC0's DAC reference (1.1 V * 255/256).
+// VDD = Vref * 1023 / reading.  Accuracy is that of the internal 1.1 V (a few %).
+// Works far above 5 V, so it shows overvoltage too.  Takes ~0.2 ms.
+uint16_t measureVddMv() {
+  VREF.CTRLA = (VREF.CTRLA & ~VREF_AC0REFSEL_gm) | VREF_AC0REFSEL_1V1_gc;
+  VREF.CTRLB |= VREF_AC0REFEN_bm;
+  AC0.DACREF = 255;
+  AC0.MUXCTRLA = AC_MUXNEG_DACREF_gc;
+  AC0.CTRLA |= AC_ENABLE_bm;
+
+  byte ctrla = ADC0.CTRLA, ctrlc = ADC0.CTRLC, muxpos = ADC0.MUXPOS;
+  ADC0.CTRLA  = 0;
+  ADC0.CTRLC  = ADC_SAMPCAP_bm | ADC_REFSEL_VDDREF_gc | ADC_PRESC_DIV16_gc;
+  ADC0.MUXPOS = ADC_MUXPOS_DACREF_gc;
+  ADC0.CTRLA  = ADC_ENABLE_bm;
+  delayMicroseconds(50);
+
+  uint32_t sum = 0;
+  for (int k = 0; k < 5; k++) {
+    ADC0.COMMAND = ADC_STCONV_bm;
+    while (!(ADC0.INTFLAGS & ADC_RESRDY_bm)) {}
+    uint16_t r = ADC0.RES;           // reading clears the flag
+    if (k > 0) sum += r;             // first result after switching is discarded
+  }
+
+  ADC0.CTRLA = 0;
+  ADC0.MUXPOS = muxpos; ADC0.CTRLC = ctrlc; ADC0.CTRLA = ctrla;
+  AC0.CTRLA &= ~AC_ENABLE_bm;
+
+  if (sum == 0) return 0xFFFE;
+  // 1100 mV * 255/256 = 1095.7 mV; 4 samples summed (fits in 32 bits)
+  return (uint16_t)min(65000UL, (10957UL * 1023UL * 4UL) / (sum * 10UL));
+}
+
+void checkVdd() {
+  lastVddCheck = millis();
+  vddNow = measureVddMv();
+  if (vddNow < vddMin) vddMin = vddNow;
+  if (vddNow > vddMax) vddMax = vddNow;
+  uint16_t stored;
+  EEPROM.get(EE_VDDMAX_ADDR, stored);
+  if (stored == 0xFFFF) stored = 0;
+  if (vddNow >= stored + 50) EEPROM.put(EE_VDDMAX_ADDR, vddNow);  // rare writes
 }
 
 // ------------ RESET DIAGNOSTICS ------------
