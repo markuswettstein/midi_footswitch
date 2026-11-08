@@ -36,6 +36,8 @@ unsigned long lastGlitchFlush = 0;
 unsigned long lastSwitchActivity = 0;     // last accepted press/release on any switch
 unsigned long fs3IdleBefore = 0;          // idle time before the current FS3 press
 uint16_t      vddNow = 0, vddMin = 0xFFFF, vddMax = 0;  // supply voltage since boot (mV)
+int16_t       tempNow = 0, tempMin = 9999, tempMax = -9999; // chip temperature since boot (0.1 degC, smoothed)
+bool          tempValid = false;
 unsigned long lastVddCheck = 0;
 
 // ------------ LED STATE ------------
@@ -83,7 +85,8 @@ const int  EE_RING_BASE    = 16;  // 8 x {source, program}: last PCs sent
 const int  RING_LEN        = 8;
 const int  EE_VDDMAX_ADDR  = EE_RING_BASE + 2 * RING_LEN;  // 2 bytes: highest VDD ever (mV)
 const int  EE_VDDBOOT_ADDR = EE_VDDMAX_ADDR + 2;          // 2 bytes: VDD at last boot (mV)
-const int  EE_LOG_END      = EE_VDDBOOT_ADDR + 2;
+const int  EE_TMAX_ADDR    = EE_VDDBOOT_ADDR + 2;          // 1 byte: highest chip temp ever, degC + 40 (0xFF = unset)
+const int  EE_LOG_END      = EE_TMAX_ADDR + 1;
 
 // Ring source codes
 const byte SRC_FS3_SHORT = 1, SRC_FS4_SHORT = 2, SRC_FS3_LONG = 3, SRC_FS4_LONG = 4;
@@ -109,6 +112,8 @@ void sendCC(byte cc, byte val);
 void incCounter(int addr);
 void dumpLog();
 uint16_t measureVddMv();
+int16_t measureTempDeci();
+void printDeci(int16_t v);
 void checkVdd();
 void toggleTuner();
 void setIdleLEDState();
@@ -172,8 +177,15 @@ void setup() {
   sendCC(ANCHOR_CC, 0);
 
   // Log the reset for later inspection over USB (no effect on playing).
-  incCounter((resetCause & 0x01) ? EE_PWRCNT_ADDR : EE_RSTCNT_ADDR);
-  if (!(resetCause & 0x01)) EEPROM.update(EE_RSTLAST_ADDR, resetCause);
+  // Power-on, or "other".  A reset that is only UPDI (0x20) comes from
+  // programming or from opening the USB serial port (the USB bridge resets
+  // the chip then), so it isn't counted.
+  if (resetCause & 0x01) {
+    incCounter(EE_PWRCNT_ADDR);
+  } else if (resetCause != 0x20) {
+    incCounter(EE_RSTCNT_ADDR);
+    EEPROM.update(EE_RSTLAST_ADDR, resetCause);
+  }
 
   checkVdd();
   EEPROM.put(EE_VDDBOOT_ADDR, vddNow);
@@ -191,9 +203,18 @@ void loop() {
 
   // No MIDI.read(): RX is unconnected and nothing is received.
 
-  // Any character on USB serial prints the log without resetting the board.
+  // Any character on USB serial prints the log without resetting the board;
+  // 'c' first clears the stored voltage and temperature peaks.
   if (Serial.available()) {
-    while (Serial.available()) Serial.read();
+    bool clear = false;
+    while (Serial.available()) if (Serial.read() == 'c') clear = true;
+    if (clear) {
+      EEPROM.put(EE_VDDMAX_ADDR, vddNow);
+      EEPROM.update(EE_TMAX_ADDR, (byte)constrain((tempNow + 5) / 10 + 40, 0, 254));
+      EEPROM.update(EE_RSTCNT_ADDR, 0);
+      EEPROM.update(EE_RSTLAST_ADDR, 0);
+      Serial.println("peaks and other-reset counter cleared");
+    }
     dumpLog();
   }
 
@@ -452,6 +473,12 @@ void dumpLog() {
   Serial.print("VDD mV now        "); Serial.print(vddNow);
   Serial.print(" (since boot min "); Serial.print(vddMin);
   Serial.print(" max "); Serial.print(vddMax); Serial.println(")");
+  byte tMaxEver = EEPROM.read(EE_TMAX_ADDR);
+  Serial.print("chip degC now     "); printDeci(tempNow);
+  Serial.print(" (since boot min "); printDeci(tempMin);
+  Serial.print(" max "); printDeci(tempMax); Serial.println(")");
+  Serial.print("chip degC max ever "); 
+  if (tMaxEver == 0xFF) Serial.println("-"); else Serial.println((int)tMaxEver - 40);
   Serial.print("VDD mV max ever   "); Serial.print(vMaxEver == 0xFFFF ? 0 : vMaxEver);
   Serial.print(" (at last boot "); Serial.print(vBoot == 0xFFFF ? 0 : vBoot); Serial.println(")");
   Serial.print("glitches FS1-4    ");
@@ -504,8 +531,62 @@ uint16_t measureVddMv() {
   return (uint16_t)min(65000UL, (10957UL * 1023UL * 4UL) / (sum * 10UL));
 }
 
+// Chip (die) temperature in 0.1 degC from the internal sensor, using the
+// factory calibration in SIGROW (datasheet formula).  Absolute accuracy is a
+// few degC; 16 samples averaged.  ~1 ms.
+int16_t measureTempDeci() {
+  byte refa = VREF.CTRLA;
+  VREF.CTRLA = (refa & ~VREF_ADC0REFSEL_gm) | VREF_ADC0REFSEL_1V1_gc;
+
+  byte ctrla = ADC0.CTRLA, ctrlc = ADC0.CTRLC, ctrld = ADC0.CTRLD;
+  byte muxpos = ADC0.MUXPOS, sampctrl = ADC0.SAMPCTRL;
+  ADC0.CTRLA    = 0;
+  ADC0.CTRLC    = ADC_SAMPCAP_bm | ADC_REFSEL_INTREF_gc | ADC_PRESC_DIV16_gc;
+  ADC0.CTRLD    = ADC_INITDLY_DLY64_gc;   // >= 32 us settling (1 MHz ADC clock)
+  ADC0.SAMPCTRL = 32;                     // >= 32 us sampling
+  ADC0.MUXPOS   = ADC_MUXPOS_TEMPSENSE_gc;
+  ADC0.CTRLA    = ADC_ENABLE_bm;
+  delayMicroseconds(50);
+
+  uint32_t sum = 0;
+  for (int k = 0; k < 17; k++) {
+    ADC0.COMMAND = ADC_STCONV_bm;
+    while (!(ADC0.INTFLAGS & ADC_RESRDY_bm)) {}
+    uint16_t r = ADC0.RES;
+    if (k > 0) sum += r;                  // first result discarded, 16 kept
+  }
+
+  ADC0.CTRLA = 0;
+  ADC0.MUXPOS = muxpos; ADC0.SAMPCTRL = sampctrl;
+  ADC0.CTRLD = ctrld; ADC0.CTRLC = ctrlc; ADC0.CTRLA = ctrla;
+  VREF.CTRLA = refa;
+
+  int8_t  offset = (int8_t)SIGROW.TEMPSENSE1;
+  uint8_t gain   = SIGROW.TEMPSENSE0;
+  int32_t t = ((int32_t)sum - 16L * offset) * gain;  // Kelvin * 256 * 16
+  t = (t * 10 + 2048) / 4096;                        // 0.1 K
+  return (int16_t)(t - 2732);                        // 0.1 degC
+}
+
+void printDeci(int16_t v) {
+  if (v < 0) { Serial.print('-'); v = -v; }
+  Serial.print(v / 10); Serial.print('.'); Serial.print(v % 10);
+}
+
 void checkVdd() {
   lastVddCheck = millis();
+
+  // Smooth over readings (time constant ~20 s) so sensor noise doesn't
+  // push the stored peak up.
+  int16_t t = measureTempDeci();
+  tempNow = tempValid ? (int16_t)((3L * tempNow + t) / 4) : t;
+  tempValid = true;
+  if (tempNow < tempMin) tempMin = tempNow;
+  if (tempNow > tempMax) tempMax = tempNow;
+  byte tStored = EEPROM.read(EE_TMAX_ADDR);
+  int16_t tEnc = constrain((tempNow + 5) / 10 + 40, 0, 254);   // whole degC + 40
+  if (tStored == 0xFF || tEnc > (int16_t)tStored) EEPROM.update(EE_TMAX_ADDR, (byte)tEnc);
+
   vddNow = measureVddMv();
   if (vddNow < vddMin) vddMin = vddNow;
   if (vddNow > vddMax) vddMax = vddNow;

@@ -24,6 +24,10 @@ upload:
 log:
 	python3 tools/readlog.py $(PORT)
 
+# Reset the stored voltage/temperature peaks to the current values.
+clearpeaks:
+	python3 tools/readlog.py $(PORT) c
+
 # 1200 baud touch switches the Nano Every's USB bridge into UPDI mode.
 fuses:
 	stty -f $(PORT) 1200

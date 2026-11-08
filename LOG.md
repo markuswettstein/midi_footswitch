@@ -40,13 +40,16 @@ The 9 V adapter fed the Nano Every's **USB port** (half USB cable) through an RG
 
 ## Diagnostics
 
-`make log PORT=/dev/cu.usbmodemXXXX` prints the log over USB without resetting the board:
+`make log PORT=/dev/cu.usbmodemXXXX` prints the log over USB. **Opening the serial port restarts the board** (the USB bridge does a UPDI reset), so "since boot" and uptime values start over at each read. Everything stored in EEPROM survives. `make clearpeaks PORT=...` resets the voltage and temperature peaks and the other-reset counter, for example before a rehearsal.
 
 - last 8 program changes sent, with the switch and press type behind each
 - FS3 long count, uptime and idle time at the last one
 - per-switch glitch counts (short LOW pulses rejected by the debounce)
-- power-on count and other resets (last cause flags: `0x02` brown-out, `0x08` watchdog, `0x10` FS3+FS4 restart, `0x20` programming)
-- supply voltage: now, min/max since boot, peak ever, at last boot
+- power-on count and other resets (last cause flags: `0x02` brown-out, `0x08` watchdog, `0x10` FS3+FS4 restart). Programming and log reads (`0x20` only) aren't counted.
+- supply voltage: now, min/max since boot, peak ever, at last boot (measured every 5 s; peak written when it rises by 50 mV)
+- chip temperature: now, min/max since boot, peak ever (measured every 5 s, smoothed; peak written when it rises by 1 °C). Absolute accuracy only a few °C; changes are reliable to a few tenths. Use it to see whether the chip heats up over a rehearsal.
+
+EEPROM wear: rated for about 100,000 writes per byte. The current-preset byte is written at every preset change, which lasts about 5 years at 200 changes per rehearsal, two rehearsals a week.
 
 **Temporary:** FS3 long sends **PC 1** instead of PC 0. A stray jump to PC 1 means FS3 long fired; PC 0 means something else sent it. Switch back to PC 0 (`FS3_LONG_PRESET`) once things have been stable for a while.
 

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Print the footswitch's diagnostic log over USB serial without resetting it."""
+"""Print the footswitch's diagnostic log over USB serial without resetting it.
+
+Usage: readlog.py PORT [c]   (c = clear voltage/temperature peaks first)
+"""
 import os, select, sys, termios, time
 
 port = sys.argv[1]
@@ -17,7 +20,8 @@ try:  # drop anything already buffered
 except BlockingIOError:
     pass
 
-os.write(fd, b"d")  # any character triggers the dump
+cmd = sys.argv[2].encode() if len(sys.argv) > 2 else b"d"
+os.write(fd, cmd)  # any character triggers the dump; "c" clears peaks first
 out, end = b"", time.time() + 2
 while time.time() < end:
     if select.select([fd], [], [], 0.2)[0]:

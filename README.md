@@ -23,7 +23,8 @@ The board's USB port takes 5 V only. **Supply above about 6 V must go to VIN (7â
 - `make build`
 - `make upload PORT=/dev/cu.usbmodemXXXX`: flashes the firmware, then sets the brown-out fuse
 - `make fuses PORT=...`: brown-out fuse only
-- `make log PORT=...`: prints the diagnostic log without resetting the board
+- `make log PORT=...`: prints the diagnostic log (opening the port restarts the board; stored values survive)
+- `make clearpeaks PORT=...`: resets the stored voltage/temperature peaks and the other-reset counter
 
 ## Notes
 
