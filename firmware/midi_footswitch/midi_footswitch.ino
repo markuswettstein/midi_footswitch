@@ -101,7 +101,6 @@ void jumpToPreset(byte p);
 void logProgramChange(byte src);
 void sendPC(byte p);
 void sendCC(byte cc, byte val);
-void clearRunningStatus();
 void incCounter(int addr);
 void dumpLog();
 void toggleTuner();
@@ -161,8 +160,7 @@ void setup() {
 
   // Resync the HX Stomp's MIDI parser: if we reset mid-message it waits for the
   // missing bytes, and it may still be in Program Change running status from
-  // before.  A complete filler CC plus a running-status clear fixes both and
-  // changes nothing on the Stomp.
+  // before.  A complete filler CC fixes both and changes nothing on the Stomp.
   sendCC(ANCHOR_CC, 0);
 
   // Log the reset for later inspection over USB (no effect on playing).
@@ -349,28 +347,17 @@ void toggleTuner() {
 // MIDI "running status": after a message, a receiver applies the last status
 // byte to any further data bytes.  After a Program Change, one stray byte on
 // the line (a glitch decoding as 0x00 is the most likely) would read as
-// "PC 0".  So every message is followed by bytes that leave the Stomp in a
-// state where stray data bytes mean nothing.
-
-// PC, then a filler CC (running status becomes CC: a lone stray byte is an
-// incomplete CC and is dropped), then a running-status clear.
+// "PC 0".  So every PC is followed by a filler CC: running status becomes CC,
+// and a lone stray byte is an incomplete CC that gets dropped.
+// (An empty SysEx after every message was tried and removed: the Stomp got
+// stuck once while it was in, and waiting for a SysEx end is a classic hang.)
 void sendPC(byte p) {
   MIDI.sendProgramChange(p, MIDI_CHANNEL);
   MIDI.sendControlChange(ANCHOR_CC, 0, MIDI_CHANNEL);
-  clearRunningStatus();
 }
 
 void sendCC(byte cc, byte val) {
   MIDI.sendControlChange(cc, val, MIDI_CHANNEL);
-  clearRunningStatus();
-}
-
-// Empty SysEx with the non-commercial ID: F0 7D F7.  Any receiver ignores it,
-// and per the MIDI spec SysEx cancels running status, so stray data bytes
-// afterwards are discarded.
-void clearRunningStatus() {
-  static const byte id[] = { 0x7D };
-  MIDI.sendSysEx(sizeof(id), id, false);
 }
 
 void saveProgram() {
