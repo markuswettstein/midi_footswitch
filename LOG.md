@@ -43,7 +43,8 @@ The 9 V adapter fed the Nano Every's **USB port** (half USB cable) through an RG
 
 `make log PORT=/dev/cu.usbmodemXXXX` prints the log over USB. **Opening the serial port restarts the board** (the USB bridge does a UPDI reset), so "since boot" and uptime values start over at each read. Everything stored in EEPROM survives. `make clearpeaks PORT=...` resets the voltage and temperature peaks and the other-reset counter, for example before a rehearsal.
 
-- last 8 program changes sent, with the switch and press type behind each
+- last 8 preset changes, with the switch and press type behind each
+- last 16 MIDI messages sent and boots, each with seconds since boot (to see what preceded a Stomp hang)
 - FS3 long count, uptime and idle time at the last one
 - per-switch glitch counts (short LOW pulses rejected by the debounce)
 - power-on count and other resets (last cause flags: `0x02` brown-out, `0x08` watchdog, `0x10` FS3+FS4 restart). Programming and log reads (`0x20` only) aren't counted.

@@ -95,6 +95,15 @@ const int  EE_VDDMAX_ADDR  = EE_RING_BASE + 2 * RING_LEN;  // 2 bytes: highest V
 const int  EE_VDDBOOT_ADDR = EE_VDDMAX_ADDR + 2;          // 2 bytes: VDD at last boot (mV)
 const int  EE_TMAX_ADDR    = EE_VDDBOOT_ADDR + 2;          // 1 byte: highest chip temp ever, degC + 40 (0xFF = unset)
 const int  EE_LOG_END      = EE_TMAX_ADDR + 1;
+// Last MIDI messages sent (and boots), to see what preceded a Stomp hang.
+// Each slot: {seq, status, data1, data2, uptime s (2 bytes)}.  The newest slot is
+// found by its sequence number, so no single index byte is rewritten per message.
+// Status 0 = boot marker (data1 = reset flags).  Unwritten slots read 0xFF.
+const int  MSG_LEN         = 16;
+const int  MSG_SLOT        = 6;
+const int  EE_MSG_BASE     = EE_LOG_END;
+const int  EE_MSG_END      = EE_MSG_BASE + MSG_LEN * MSG_SLOT;  // must stay <= 256
+static_assert(EE_MSG_END <= 256, "EEPROM layout exceeds 256 bytes");
 
 // Ring source codes
 const byte SRC_FS3_SHORT = 1, SRC_FS4_SHORT = 2, SRC_FS3_LONG = 3, SRC_FS4_LONG = 4;
@@ -117,6 +126,8 @@ void jumpToPreset(byte p);
 void logProgramChange(byte src);
 void sendPC(byte p);
 void sendCC(byte cc, byte val);
+void logMsg(byte status, byte d1, byte d2);
+void initMsgLog();
 void incCounter(int addr);
 void dumpLog();
 uint16_t measureVddMv();
@@ -155,6 +166,7 @@ void setup() {
     saveProgram();
   }
   for (int i = 0; i < NUM_SW; i++) glitchCount[i] = EEPROM.read(EE_GLITCH_BASE + i);
+  initMsgLog();
 
   for (int i = 0; i < NUM_SW; i++) {
     pinMode(swPins[i], INPUT_PULLUP);
@@ -188,6 +200,7 @@ void setup() {
   // Power-on, or "other".  A reset that is only UPDI (0x20) comes from
   // programming or from opening the USB serial port (the USB bridge resets
   // the chip then), so it isn't counted.
+  if (resetCause != 0x20) logMsg(0, resetCause, 0);
   if (resetCause & 0x01) {
     incCounter(EE_PWRCNT_ADDR);
   } else if (resetCause != 0x20) {
@@ -412,10 +425,37 @@ void toggleTuner() {
 void sendPC(byte p) {
   MIDI.sendProgramChange(p, MIDI_CHANNEL);
   MIDI.sendControlChange(ANCHOR_CC, 0, MIDI_CHANNEL);
+  logMsg(0xC0 | (MIDI_CHANNEL - 1), p, 0xFF);   // the filler CC is implied
 }
 
 void sendCC(byte cc, byte val) {
   MIDI.sendControlChange(cc, val, MIDI_CHANNEL);
+  if (cc != ANCHOR_CC) logMsg(0xB0 | (MIDI_CHANNEL - 1), cc, val);
+}
+
+// ------------ MESSAGE LOG ------------
+byte msgNext = 0;  // slot for the next entry
+byte msgSeq  = 0;  // sequence number for the next entry
+
+// Newest slot = the one whose successor doesn't continue its sequence.
+void initMsgLog() {
+  for (byte i = 0; i < MSG_LEN; i++) {
+    byte s  = EEPROM.read(EE_MSG_BASE + i * MSG_SLOT);
+    byte sn = EEPROM.read(EE_MSG_BASE + ((i + 1) % MSG_LEN) * MSG_SLOT);
+    if (sn != (byte)(s + 1)) { msgNext = (i + 1) % MSG_LEN; msgSeq = s + 1; return; }
+  }
+}
+
+void logMsg(byte status, byte d1, byte d2) {
+  int a = EE_MSG_BASE + msgNext * MSG_SLOT;
+  uint16_t up = (uint16_t)min(millis() / 1000UL, 65535UL);
+  EEPROM.update(a + 1, status);
+  EEPROM.update(a + 2, d1);
+  EEPROM.update(a + 3, d2);
+  EEPROM.put(a + 4, up);
+  EEPROM.update(a, msgSeq);   // last: a torn write leaves the old sequence intact
+  msgSeq++;
+  msgNext = (msgNext + 1) % MSG_LEN;
 }
 
 void saveProgram() {
@@ -499,6 +539,17 @@ void dumpLog() {
       Serial.print("  PC "); Serial.print(EEPROM.read(EE_RING_BASE + 2 * slot + 1));
     }
     Serial.print("  <- "); Serial.println(srcName[src]);
+  }
+  Serial.println("last messages sent (oldest first, s = seconds since that boot):");
+  for (int k = 0; k < MSG_LEN; k++) {
+    int a = EE_MSG_BASE + ((msgNext + k) % MSG_LEN) * MSG_SLOT;
+    byte st = EEPROM.read(a + 1), d1 = EEPROM.read(a + 2), d2 = EEPROM.read(a + 3);
+    uint16_t up; EEPROM.get(a + 4, up);
+    if (st == 0xFF) continue;
+    Serial.print("  "); Serial.print(up); Serial.print(" s  ");
+    if (st == 0)                { Serial.print("BOOT flags 0x"); Serial.println(d1, HEX); }
+    else if ((st & 0xF0) == 0xC0) { Serial.print("PC "); Serial.println(d1); }
+    else                        { Serial.print("CC "); Serial.print(d1); Serial.print(" = "); Serial.println(d2); }
   }
   Serial.println("-----------");
 }
