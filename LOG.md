@@ -5,6 +5,11 @@
 - The HX Stomp sometimes jumped to preset 0 (01A) on its own, once after hours with the rig idle.
 - The setup sometimes got stuck: the Stomp no longer reacted to the footswitch. Power-cycling only the footswitch fixed it. This also happened before any of the changes below.
 
+## Rehearsal 2026-12-01
+
+- FS3/FS4 jumped after the Stomp's knob had changed the preset: the box counted presets itself. Fixed with CC 72 (see table below).
+- The Stomp stopped reacting to MIDI. The box's LEDs still reacted to presses, the Stomp's own controls probably still worked, and restarting only the Stomp fixed it. So the Stomp's MIDI input hung, not the box. Unknown which message came last; the box now logs its last 16 messages to find out next time.
+
 ## Root cause: overvoltage (confirmed 2026-11-08)
 
 The 9 V adapter fed the Nano Every's **USB port** (half USB cable) through an RGP10M rectifier. The USB input isn't regulated, so the chip's supply sat at about 8 V.
