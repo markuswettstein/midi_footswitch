@@ -9,6 +9,8 @@
 
 - FS3/FS4 jumped after the Stomp's knob had changed the preset: the box counted presets itself. Fixed with CC 72 (see table below).
 - The Stomp stopped reacting to MIDI. The box's LEDs still reacted to presses, the Stomp's own controls probably still worked, and restarting only the Stomp fixed it. So the Stomp's MIDI input hung, not the box. Unknown which message came last; the box now logs its last 16 messages to find out next time.
+- Log read 2026-12-02 (counters last cleared 2026-11-08): **12 resets other than power-on, the last one a brown-out (0x02)**; 14 power-ons (rehearsals plus one manual power cycle after the hang); FS3 long fired 2 times, the last within a minute of a boot; VDD peak 5.42 V; chip max 34 °C; glitches FS1 2, FS4 1. The last 8 preset changes were ordinary up/down steps (PC 24–28). So the supply still dips below 4.3 V now and then, even at the 6 V setting. A brown-out can cut a MIDI byte in half on the way out, which is one way the Stomp's parser could end up stuck. Moving the supply to VIN is now the priority.
+- Flashed CC 72 preset stepping and the message log the same day; counters cleared afterwards.
 
 ## Root cause: overvoltage (confirmed 2026-11-08)
 
