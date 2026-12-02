@@ -61,7 +61,7 @@ const byte SPECIAL_CC = 20;
 // Preset up/down (FS3/FS4 short): the Stomp's own "next/previous preset" CC
 // (HX firmware 3.10+), so it steps from whatever preset is active, including
 // one picked with the knob.  The box no longer counts presets itself.
-// 64–127 = next, 0–63 = previous; if it steps the wrong way, swap the values.
+// 64–127 = next, 0–63 = previous (verified on the Stomp 2026-12-02).
 const byte PRESET_STEP_CC   = 72;
 const byte PRESET_UP_VAL    = 127;
 const byte PRESET_DOWN_VAL  = 0;
