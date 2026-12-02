@@ -37,6 +37,7 @@ The 9 V adapter fed the Nano Every's **USB port** (half USB cable) through an RG
 | Brown-out detection was off. | BODCFG fuse = `0xE4` (4.3 V). |
 | Fuse writes passed through `arduino-cli upload` silently don't apply. | `make upload` runs a separate `make fuses` step with avrdude; the result is read back. |
 | A restart without unplugging was needed. | Hold **FS3 + FS4 for 2 s** to restart. It only works again after both are released, because holding through the restart used to loop 26 times in 1.8 s. |
+| FS3/FS4 short kept their own preset counter and sent absolute PCs, so after turning the Stomp's knob the next press jumped (Dec 2026). | Short presses send CC 72 (0 = previous, 127 = next); the Stomp steps from its active preset. Long presses still send fixed PCs. |
 
 ## Diagnostics
 

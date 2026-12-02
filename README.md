@@ -8,9 +8,11 @@ Firmware for a 4-switch DIN-MIDI footswitch for the Line 6 HX Stomp, on an Ardui
 |---|---|---|
 | FS1 | CC 20 momentary (127 on press, 0 on release) | — |
 | FS2 | Tap tempo (CC 64) | Tuner toggle (CC 68) |
-| FS3 | Preset down | PC 1 (temporary, normally PC 0; see LOG.md) |
-| FS4 | Preset up | PC 5 |
+| FS3 | Preset down (CC 72, value 0) | PC 1 (temporary, normally PC 0; see LOG.md) |
+| FS4 | Preset up (CC 72, value 127) | PC 5 |
 | FS3 + FS4, 2 s | Restart the footswitch | |
+
+Preset up/down uses the Stomp's own next/previous preset command (CC 72, HX firmware 3.10 or later), so it steps from the preset that is active, even one picked with the knob.
 
 Every program change is followed by a dummy CC 102, so CC 102 must stay unassigned on the Stomp.
 

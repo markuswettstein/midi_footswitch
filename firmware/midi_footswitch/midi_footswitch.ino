@@ -58,7 +58,15 @@ const byte TAP_TEMPO_CC = 64;
 // "Special" CC for pitch wham / special function (assign in HX Stomp)
 const byte SPECIAL_CC = 20;
 
-// Track current preset number (PC)
+// Preset up/down (FS3/FS4 short): the Stomp's own "next/previous preset" CC
+// (HX firmware 3.10+), so it steps from whatever preset is active, including
+// one picked with the knob.  The box no longer counts presets itself.
+// 64–127 = next, 0–63 = previous; if it steps the wrong way, swap the values.
+const byte PRESET_STEP_CC   = 72;
+const byte PRESET_UP_VAL    = 127;
+const byte PRESET_DOWN_VAL  = 0;
+
+// Last fixed preset sent by a long press (PC); only for the log.
 byte currentProgram = 0;  // 0–127
 
 // FS3 long press target.  Was PC 0; moved to PC 1 while hunting spurious
@@ -369,17 +377,13 @@ void onLongPress(int i) {
 // ------------ MIDI HELPERS ------------
 
 void presetUp() {
-  if (currentProgram < 127) currentProgram++;
-  if (Serial) { Serial.print("Preset UP -> "); Serial.println(currentProgram); }
-  sendPC(currentProgram);
-  saveProgram();
+  if (Serial) Serial.println("Preset UP (CC 72)");
+  sendCC(PRESET_STEP_CC, PRESET_UP_VAL);
 }
 
 void presetDown() {
-  if (currentProgram > 0) currentProgram--;
-  if (Serial) { Serial.print("Preset DOWN -> "); Serial.println(currentProgram); }
-  sendPC(currentProgram);
-  saveProgram();
+  if (Serial) Serial.println("Preset DOWN (CC 72)");
+  sendCC(PRESET_STEP_CC, PRESET_DOWN_VAL);
 }
 
 void jumpToPreset(byte p) {
@@ -459,7 +463,7 @@ void dumpLog() {
   EEPROM.get(EE_FS3L_UPMIN, upMin);
   EEPROM.get(EE_FS3L_IDLEMIN, idleMin);
   Serial.println("--- log ---");
-  Serial.print("preset now        "); Serial.println(currentProgram);
+  Serial.print("last long-press PC "); Serial.println(currentProgram);
   Serial.print("uptime min        "); Serial.println(millis() / 60000UL);
   Serial.print("power-ons         "); Serial.println(EEPROM.read(EE_PWRCNT_ADDR));
   Serial.print("other resets      "); Serial.print(EEPROM.read(EE_RSTCNT_ADDR));
@@ -483,13 +487,17 @@ void dumpLog() {
   Serial.print(" (at last boot "); Serial.print(vBoot == 0xFFFF ? 0 : vBoot); Serial.println(")");
   Serial.print("glitches FS1-4    ");
   for (int k = 0; k < NUM_SW; k++) { Serial.print(glitchCount[k]); Serial.print(k < NUM_SW - 1 ? " " : "\n"); }
-  Serial.println("last PCs sent (oldest first):");
+  Serial.println("last preset changes (oldest first):");
   byte idx = EEPROM.read(EE_RING_IDX) % RING_LEN;
   for (int k = 0; k < RING_LEN; k++) {
     int slot = (idx + k) % RING_LEN;
     byte src = EEPROM.read(EE_RING_BASE + 2 * slot);
     if (src == 0 || src > 4) continue;
-    Serial.print("  PC "); Serial.print(EEPROM.read(EE_RING_BASE + 2 * slot + 1));
+    if (src == SRC_FS3_SHORT || src == SRC_FS4_SHORT) {
+      Serial.print(src == SRC_FS3_SHORT ? "  preset -1" : "  preset +1");
+    } else {
+      Serial.print("  PC "); Serial.print(EEPROM.read(EE_RING_BASE + 2 * slot + 1));
+    }
     Serial.print("  <- "); Serial.println(srcName[src]);
   }
   Serial.println("-----------");
